@@ -55,7 +55,7 @@ This list is automatically generated from GitHub repository contributor data.
 - [@aryasarukkai](https://github.com/aryasarukkai)
 - [@AniXDex](https://github.com/AniXDex)
 - [@yxyydev](https://github.com/yxyydev)
-- [@steeben](https://github.com/steeben)
+- [@shteeeb](https://github.com/shteeeb)
 - [@nxfu](https://github.com/nxfu)
 - [@nishilchavda](https://github.com/nishilchavda)
 - [@mmw1984](https://github.com/mmw1984)
