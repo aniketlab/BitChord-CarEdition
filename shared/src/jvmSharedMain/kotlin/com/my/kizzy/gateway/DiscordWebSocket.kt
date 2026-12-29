@@ -16,7 +16,9 @@ import com.my.kizzy.gateway.entities.op.OpCode.PRESENCE_UPDATE
 import com.my.kizzy.gateway.entities.op.OpCode.RECONNECT
 import com.my.kizzy.gateway.entities.op.OpCode.RESUME
 import com.my.kizzy.gateway.entities.presence.Presence
+import com.music.bitchord.data.Http
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
@@ -40,6 +42,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -81,16 +85,21 @@ open class DiscordWebSocket(
     private val os: String = "Android",
     private val browser: String = "Discord Android",
     private val device: String = "Generic Android Device",
+    /** Sent on the socket's upgrade request; should match the client [browser] names. */
+    private val userAgent: String = "Discord-Android/314013;RNA",
+    /** Discord's own gateway; a test points this at a local one. */
+    private val gatewayUrl: String = "wss://gateway.discord.gg/?v=9&encoding=json",
 ) : CoroutineScope {
     private val logger = Logger.getLogger(DiscordWebSocket::class.java.name)
-    private val gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json"
     private var websocket: DefaultClientWebSocketSession? = null
     private var sequence = 0
     private var sessionId: String? = null
     private var heartbeatInterval = 0L
     private var resumeGatewayUrl: String? = null
     private var heartbeatJob: Job? = null
-    private var client: HttpClient = HttpClient {
+    private var client: HttpClient = HttpClient(OkHttp) {
+        // The gateway socket follows the same proxy route as Discord REST.
+        engine { preconfigured = Http.transportClient }
         install(WebSockets)
     }
     private val json = Json {
@@ -210,7 +219,7 @@ open class DiscordWebSocket(
             try {
                 logger.info("Connecting to Discord Gateway at $url")
                 val session = client.webSocketSession(url) {
-                    header("User-Agent", "Discord-Android/314013;RNA")
+                    header("User-Agent", userAgent)
                     header("Accept-Language", "en-US")
                     header("Cache-Control", "no-cache")
                     header("Pragma", "no-cache")
@@ -555,13 +564,20 @@ open class DiscordWebSocket(
         sendPresence(presence)
     }
 
-    private suspend fun sendPresence(presence: Presence) {
+    /**
+     * Makes the check-then-send in [sendPresence] one step. Both routes wake on
+     * the same `READY`, so without it each read [deliveredPresence] before the
+     * other had sent, and every reconnect published the presence twice.
+     */
+    private val presenceLock = Mutex()
+
+    private suspend fun sendPresence(presence: Presence) = presenceLock.withLock {
         // Discord rate-limits presence updates, and there are two routes to
         // sending one: this call, and the replay a fresh session triggers. On a
         // reconnect both fire with the same payload, so the second is dropped.
         if (deliveredPresence == presence) {
             logger.info("Gateway: presence unchanged on this session; not resending")
-            return
+            return@withLock
         }
         logger.info("Gateway: Sending $PRESENCE_UPDATE")
         // Recorded only if the frame actually left, so a push that arrived just
